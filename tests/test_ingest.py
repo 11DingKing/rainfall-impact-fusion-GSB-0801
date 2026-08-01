@@ -39,7 +39,7 @@ def test_reingest_is_idempotent(client):
     assert second["duplicates"] == 5
     assert second["event_ids"] == first["event_ids"]
 
-    events = client.get("/api/v1/impact-events", params={"limit": 1000}).json()
+    events = client.get("/api/v1/impact-events", params={"limit": 1000}).json()["items"]
     assert len(events) == 1
     assert events[0]["version"] == 5
 
@@ -50,10 +50,11 @@ def test_same_id_different_content_conflict_keeps_original(client):
     tampered["value"] = "99.9"
     resp = _ingest(client, [tampered])
     assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "ID_CONFLICT"
 
     original = client.get("/api/v1/observations/rain-20260731-001").json()
     assert original["value"] == "42.500"  # 原记录未被覆盖
-    events = client.get("/api/v1/impact-events").json()
+    events = client.get("/api/v1/impact-events").json()["items"]
     assert events[0]["version"] == 5  # 聚合结果未变
 
 
@@ -74,7 +75,7 @@ def test_correction_appends_without_overwriting(client):
     resp = _ingest(client, [correction])
     assert resp.status_code == 200, resp.text
 
-    events = client.get("/api/v1/impact-events").json()
+    events = client.get("/api/v1/impact-events").json()["items"]
     assert len(events) == 1
     event = events[0]
     assert event["version"] == 6  # 版本 = 成员数，随修正单调递增
@@ -106,8 +107,8 @@ def test_batch_failure_rolls_back_everything(client):
     resp = _ingest(client, [good, bad])
     assert resp.status_code == 422, resp.text
     # 不留半套数据：观测与聚合都为空
-    assert client.get("/api/v1/observations").json() == []
-    assert client.get("/api/v1/impact-events").json() == []
+    assert client.get("/api/v1/observations").json()["items"] == []
+    assert client.get("/api/v1/impact-events").json()["items"] == []
 
 
 def test_text_source_with_value_rejected(client):
@@ -127,16 +128,16 @@ def test_timezone_normalized_to_utc(client):
 
 def test_list_filters(client):
     _ingest(client, SEED_OBSERVATIONS)
-    rain = client.get("/api/v1/observations", params={"source_type": "rainfall"}).json()
+    rain = client.get("/api/v1/observations", params={"source_type": "rainfall"}).json()["items"]
     assert len(rain) == 2
-    missing = client.get("/api/v1/observations", params={"quality": "missing"}).json()
+    missing = client.get("/api/v1/observations", params={"quality": "missing"}).json()["items"]
     assert [o["observation_id"] for o in missing] == ["rain-20260731-002"]
     ranged = client.get(
         "/api/v1/observations",
         params={"occurred_from": "2026-07-31T21:00:00Z", "occurred_to": "2026-07-31T23:00:00Z"},
-    ).json()
+    ).json()["items"]
     assert [o["observation_id"] for o in ranged] == ["river-20260731-001", "rpt-20260731-001"]
-    empty = client.get("/api/v1/observations", params={"region_code": "000000"}).json()
+    empty = client.get("/api/v1/observations", params={"region_code": "000000"}).json()["items"]
     assert empty == []
 
 

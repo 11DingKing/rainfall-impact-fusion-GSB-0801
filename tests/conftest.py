@@ -43,7 +43,9 @@ def engine(database_url):
     eng = create_engine(
         database_url,
         connect_args=(
-            {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+            {"check_same_thread": False, "timeout": 30}
+            if database_url.startswith("sqlite")
+            else {}
         ),
     )
     cfg = Config(str(ROOT / "alembic.ini"))

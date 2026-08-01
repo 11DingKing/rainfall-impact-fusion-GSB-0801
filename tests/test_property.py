@@ -66,11 +66,11 @@ def observation(draw):
 
 
 def _snapshot(client) -> str:
-    obs = client.get("/api/v1/observations", params={"limit": 1000}).json()
+    obs = client.get("/api/v1/observations", params={"limit": 1000}).json()["items"]
     for o in obs:  # 墙钟相关字段不参与一致性比较
         o.pop("ingested_at")
         o.pop("batch_id")
-    events = client.get("/api/v1/impact-events", params={"limit": 1000}).json()
+    events = client.get("/api/v1/impact-events", params={"limit": 1000}).json()["items"]
     return json.dumps(
         {"observations": obs, "events": events}, sort_keys=True, ensure_ascii=False
     )

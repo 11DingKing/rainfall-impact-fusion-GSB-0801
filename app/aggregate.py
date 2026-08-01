@@ -48,10 +48,11 @@ def recompute_region(session: Session, region_code: str) -> list[str]:
     if not observations:
         return []
 
-    # 修正链：被修正 -> 修正者（同一目标有多个修正时取最小 id，保证确定性）
+    # 修正链：被修正 -> 被接受的修正者。rejected 修正不产生 superseded 效果。
+    # 部分唯一索引保证同一前驱至多一条 accepted，min 只是保险。
     superseded_by: dict[str, str] = {}
     for o in observations:
-        if o.corrects:
+        if o.corrects and o.correction_status == "accepted":
             prev = superseded_by.get(o.corrects)
             superseded_by[o.corrects] = (
                 min(prev, o.observation_id) if prev else o.observation_id
@@ -76,8 +77,17 @@ def recompute_region(session: Session, region_code: str) -> list[str]:
     for members in clusters:
         ids = sorted(m.observation_id for m in members)
         event_id = compute_event_id(region_code, ids)
-        effective = [m for m in members if m.observation_id not in superseded_by]
-        if not effective:  # 修正者的 occurred_at 变化导致整簇均为历史记录
+
+        def _role(m: Observation) -> str:
+            if m.correction_status == "rejected":
+                return "rejected_correction"
+            if m.observation_id in superseded_by:
+                return "superseded"
+            return "effective"
+
+        # 峰值/最优质量只统计 effective 成员；superseded 与 rejected 仅保留在解释链
+        effective = [m for m in members if _role(m) == "effective"]
+        if not effective:  # 修正者的 occurred_at 变化导致整簇均为非有效记录
             effective = list(members)
         rain = [
             m.value for m in effective if m.source_type == "rainfall" and m.value is not None
@@ -104,7 +114,9 @@ def recompute_region(session: Session, region_code: str) -> list[str]:
                     "quality_notes": list(m.quality_notes),
                     "value": str(m.value) if m.value is not None else None,
                     "unit": m.unit,
-                    "role": "superseded" if m.observation_id in superseded_by else "effective",
+                    "role": _role(m),
+                    "correction_status": m.correction_status,
+                    "conflict_code": m.conflict_code,
                     "superseded_by": superseded_by.get(m.observation_id),
                 }
                 for m in members  # members 已按 (occurred_at, observation_id) 排序

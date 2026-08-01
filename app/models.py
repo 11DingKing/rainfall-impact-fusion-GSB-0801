@@ -70,11 +70,27 @@ class Observation(Base):
     corrects: Mapped[str | None] = mapped_column(
         sa.String(64), sa.ForeignKey("observations.observation_id"), nullable=True
     )
+    # 修正链状态：none=非修正记录；accepted=被接受的有效修正；rejected=前驱条件不满足、
+    # 仅作证据保留的修正（不覆盖原记录、不参与峰值，解释链标记 rejected_correction）
+    correction_status: Mapped[str] = mapped_column(
+        sa.String(16), default="none", server_default="none"
+    )
+    conflict_code: Mapped[str | None] = mapped_column(sa.String(48), nullable=True)
     payload: Mapped[dict] = mapped_column(JSON_TYPE)
     batch_id: Mapped[str] = mapped_column(sa.String(64))
     ingested_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
-    __table_args__ = (sa.Index("ix_obs_region_occurred", "region_code", "occurred_at"),)
+    __table_args__ = (
+        sa.Index("ix_obs_region_occurred", "region_code", "occurred_at"),
+        # 并发兜底：同一前驱最多只有一条被接受的修正（部分唯一索引，SQLite/PG 均支持）
+        sa.Index(
+            "uq_observations_accepted_corrects",
+            "corrects",
+            unique=True,
+            sqlite_where=sa.text("correction_status = 'accepted'"),
+            postgresql_where=sa.text("correction_status = 'accepted'"),
+        ),
+    )
 
 
 class ImpactEvent(Base):
