@@ -87,6 +87,9 @@ class Observation(Base):
     # 幂等键：完全相同的记录只落一行。
     dedup_key: Mapped[str] = mapped_column(String(64), nullable=False)
 
+    # 业务外部编号（如 rain-20260731-001）。用于修正接口按编号指定前驱。
+    external_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     # 修正血缘：指向被修正的原始观测；原始记录保留不动。
     corrects_observation_id: Mapped[uuid.UUID | None] = mapped_column(
         GUID(), ForeignKey("observation.observation_id"), nullable=True
@@ -98,6 +101,14 @@ class Observation(Base):
 
     __table_args__ = (
         UniqueConstraint("dedup_key", name="observations_dedup_key"),
+        # 外部编号唯一（NULL 允许多条，SQLite/PG 行为一致）。
+        UniqueConstraint("external_id", name="observations_external_id"),
+        # 单后继约束：每个前驱至多被修正一次 → 修正链只能有一个有效链头。
+        # 并发竞争修正靠这条约束在数据库层裁决，另一方拿到稳定冲突码。
+        # NULL 允许多条（大量非修正记录），SQLite/PG 行为一致。
+        UniqueConstraint(
+            "corrects_observation_id", name="observations_single_successor"
+        ),
         # 缺测 <=> 无数值；有质量的数值不得为空。硬约束保证 missing != 0。
         CheckConstraint(
             "(quality = 'missing' AND value IS NULL) "

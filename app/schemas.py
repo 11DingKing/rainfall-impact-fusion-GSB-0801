@@ -45,6 +45,8 @@ class ObservationIn(BaseModel):
     attributes: dict[str, Any] = Field(default_factory=dict)
     # 修正链：指向被修正的原始 observation_id（可选）。
     corrects_observation_id: uuid.UUID | None = None
+    # 业务外部编号（可选），如 rain-20260731-001。
+    external_id: str | None = Field(default=None, max_length=64)
 
     _v_occurred = field_validator("occurred_at", mode="before")(_rfc3339_validator)
     _v_received = field_validator("received_at", mode="before")(_rfc3339_validator)
@@ -75,6 +77,7 @@ class ObservationOut(BaseModel):
     raw_unit: str | None
     attributes: dict[str, Any]
     corrects_observation_id: uuid.UUID | None
+    external_id: str | None
 
     @field_validator("occurred_at", "received_at", mode="plain")
     @classmethod
@@ -94,6 +97,24 @@ class BatchIngestIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     observations: list[ObservationIn] = Field(min_length=1)
+
+
+class CorrectionIn(BaseModel):
+    """提交一条修正记录。
+
+    * ``predecessor_external_id`` 指定被修正的原始记录（业务编号）。
+    * ``expected_predecessor_external_id`` 为「预期有效前驱」：必须与该前驱当前
+      的有效链头一致（乐观并发）。并发竞争时，只有一个修正能成为有效链头，
+      另一个返回稳定的 ``correction_conflict``。
+    * ``correction`` 是修正后的新观测负载（append-only，不覆盖原记录）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    predecessor_external_id: str = Field(min_length=1, max_length=64)
+    # 预期有效前驱：省略表示“期望前驱尚未被任何修正取代”。
+    expected_predecessor_external_id: str | None = Field(default=None, max_length=64)
+    correction: ObservationIn
 
 
 class EvidenceOut(BaseModel):

@@ -5,12 +5,18 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .engine import recompute_affected
+from .errors import (
+    CorrectionConflictError,
+    PredecessorMismatchError,
+    PredecessorNotFoundError,
+)
 from .models import Observation
 from .normalization import Normalized, normalize
-from .schemas import ObservationIn
+from .schemas import CorrectionIn, ObservationIn
 
 
 class IngestResult:
@@ -69,6 +75,7 @@ def ingest_batch(session: Session, payloads: Sequence[ObservationIn]) -> IngestR
             raw_unit=norm.raw_unit,
             attributes=norm.attributes,
             dedup_key=norm.dedup_key,
+            external_id=payload.external_id,
             corrects_observation_id=norm.corrects_observation_id,
         )
         session.add(obs)
@@ -79,3 +86,94 @@ def ingest_batch(session: Session, payloads: Sequence[ObservationIn]) -> IngestR
 
     affected = recompute_affected(session, touched) if touched else set()
     return IngestResult(inserted, deduplicated, affected)
+
+
+class CorrectionResult:
+    def __init__(self, correction: Observation, affected_keys: set[str]) -> None:
+        self.correction = correction
+        self.affected_keys = affected_keys
+
+
+def _find_by_external(session: Session, external_id: str) -> Observation | None:
+    return session.scalars(
+        select(Observation).where(Observation.external_id == external_id)
+    ).first()
+
+
+def _successor_of(session: Session, node: Observation) -> Observation | None:
+    """返回直接修正 ``node`` 的记录（若有）。单后继约束保证至多一条。"""
+    return session.scalars(
+        select(Observation).where(
+            Observation.corrects_observation_id == node.observation_id
+        )
+    ).first()
+
+
+def _effective_head(session: Session, node: Observation) -> Observation:
+    """沿修正链向后走到当前有效链头（无后继的末端节点）。"""
+    cur = node
+    while True:
+        succ = _successor_of(session, cur)
+        if succ is None:
+            return cur
+        cur = succ
+
+
+def apply_correction(session: Session, payload: CorrectionIn) -> CorrectionResult:
+    """提交一条修正，带乐观并发的「预期有效前驱」校验。
+
+    规则：
+    * 前驱不存在 → ``predecessor_not_found``。
+    * 期望的有效前驱与当前链头不一致（链已被他人推进）→ ``predecessor_mismatch``。
+    * 数据库单后继唯一约束裁决并发竞争：只有一个修正能挂到链头，
+      另一个 flush 时触发唯一冲突 → 稳定的 ``correction_conflict``。
+    * 原始/既有记录一律不被覆盖（append-only）。
+    """
+    predecessor = _find_by_external(session, payload.predecessor_external_id)
+    if predecessor is None:
+        raise PredecessorNotFoundError(
+            f"被修正前驱不存在: {payload.predecessor_external_id!r}"
+        )
+
+    head = _effective_head(session, predecessor)
+    expected = (
+        payload.expected_predecessor_external_id or payload.predecessor_external_id
+    )
+    if head.external_id != expected:
+        raise PredecessorMismatchError(
+            f"预期有效前驱 {expected!r} 与当前有效链头 {head.external_id!r} 不一致"
+        )
+
+    # 修正挂到当前有效链头；同一链头至多允许一条后继（DB 约束裁决竞争）。
+    corr_payload = payload.correction.model_copy(
+        update={"corrects_observation_id": head.observation_id}
+    )
+    norm = normalize(corr_payload)
+
+    obs = Observation(
+        source_type=norm.source_type,
+        region_code=norm.region_code,
+        occurred_at=norm.occurred_at,
+        received_at=norm.received_at,
+        quality=norm.quality,
+        value=norm.value,
+        unit=norm.unit,
+        raw_value=norm.raw_value,
+        raw_unit=norm.raw_unit,
+        attributes=norm.attributes,
+        dedup_key=norm.dedup_key,
+        external_id=corr_payload.external_id,
+        corrects_observation_id=head.observation_id,
+    )
+    session.add(obs)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        # 竞争修正落败：链头已被另一条修正占据（或 external_id/dedup 冲突）。
+        session.rollback()
+        raise CorrectionConflictError(
+            "修正竞争失败：该前驱已被另一条修正占据，原记录未被覆盖"
+        ) from exc
+
+    affected = recompute_affected(session, [obs])
+    return CorrectionResult(obs, affected)

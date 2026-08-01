@@ -67,8 +67,9 @@ PostgreSQL 上运行。初始迁移见 `migrations/versions/`。
 | 方法 & 路径 | 说明 |
 |---|---|
 | `POST /observations` | 批量接入四类证据（整批原子提交） |
-| `GET /observations` | 检索标准化观测（可按 `region_code` / `source_type`） |
-| `GET /impact-events` | 检索影响事件，默认只返回 `status=open`；传 `status=` 空可查全部版本 |
+| `POST /corrections` | 提交一条修正，带「预期有效前驱」做乐观并发；竞争只有一个成为有效链头，另一个返回稳定 `409 correction_conflict`/`predecessor_mismatch`，原记录不覆盖 |
+| `GET /observations` | 检索标准化观测（`region_code`/`source_type` 过滤）；**keyset 游标分页**（`cursor` + `page_size`） |
+| `GET /impact-events` | 检索影响事件，默认 `status=open`，`status=` 空查全部版本；**按 `event_key` 边界的 keyset 游标分页** |
 | `GET /impact-events/{id}` | 影响事件详情（含解释链与证据明细） |
 | `GET /healthz` | 健康检查 |
 
@@ -83,7 +84,53 @@ curl -X POST http://127.0.0.1:8000/observations \
         "source_type":"rainfall","region_code":"330100",
         "occurred_at":"2026-08-01T08:00:00+08:00",
         "received_at":"2026-08-01T08:05:00+08:00",
-        "quality":"verified","value":42.5,"unit":"mm"}]}'
+        "quality":"verified","value":42.5,"unit":"mm",
+        "external_id":"rain-20260801-001"}]}'
+```
+
+### 修正（并发安全）
+
+修正是 **append-only** 的新观测，通过 `corrects_observation_id` 挂到当前有效链头；
+原记录永不被覆盖。数据库对 `corrects_observation_id` 建 **单后继唯一约束**，
+保证每个前驱至多一个后继——并发竞争时由 DB 裁决，只有一个修正成为有效链头。
+
+```bash
+# 迟到修正 rain-20260731-003 修正 rain-20260731-001（预期有效前驱=001）
+curl -X POST http://127.0.0.1:8000/corrections \
+  -H 'content-type: application/json' \
+  -d '{"predecessor_external_id":"rain-20260731-001",
+       "expected_predecessor_external_id":"rain-20260731-001",
+       "correction":{"source_type":"rainfall","region_code":"330102",
+         "occurred_at":"2026-08-01T03:30:00+08:00",
+         "received_at":"2026-08-01T09:30:00+08:00",
+         "quality":"verified","value":43.0,"unit":"mm",
+         "external_id":"rain-20260731-003"}}'
+```
+
+竞争修正 `rain-20260731-004` 若仍以 001 为预期前驱，会得到稳定错误：
+
+```json
+{"code": "correction_conflict", "detail": "..."}   // 或 predecessor_mismatch
+```
+
+错误码稳定、机器可读：`predecessor_not_found`(404)、`predecessor_mismatch`(409)、
+`correction_conflict`(409)、`invalid_cursor`(400)。见 [`app/errors.py`](app/errors.py)。
+
+### Keyset 游标分页
+
+列表接口用 **绑定筛选条件** 的不透明 `cursor` 取代 offset：
+
+* `GET /observations` 按不可变键 `(received_at, occurred_at, observation_id)` 翻页；
+* `GET /impact-events` 按稳定身份键 `event_key` 边界翻页（同一 key 的版本一次性返回）。
+
+翻页途中插入迟到记录并触发影响事件重算，**既不会重复也不会漏项**：观测的排序键
+写入后不变，事件的 `event_key` 不随重算移动位置。cursor 绑定筛选指纹，换条件复用旧
+cursor 会得到 `400 invalid_cursor`。响应含 `items`、`next_cursor`（为 `null` 即末页）。
+
+```bash
+curl "http://127.0.0.1:8000/observations?region_code=330100&page_size=50"
+# 用返回的 next_cursor 取下一页：
+curl "http://127.0.0.1:8000/observations?region_code=330100&page_size=50&cursor=<next_cursor>"
 ```
 
 ---
@@ -93,10 +140,12 @@ curl -X POST http://127.0.0.1:8000/observations \
 `Observation`（追加写、不可变）必须保留的字段：
 `observation_id`、`occurred_at`、`received_at`、`quality`、`value`、`unit`
 （另含 `source_type`、`region_code`、`raw_value/raw_unit`、`attributes`、
-`dedup_key`、`corrects_observation_id`）。
+`dedup_key`、`external_id`、`corrects_observation_id`）。
 
 数据库层用 CHECK 约束 `missing_xor_value` 强制：
-`quality=missing ⇔ value IS NULL`——**缺测与 0 永不混淆**。
+`quality=missing ⇔ value IS NULL`——**缺测与 0 永不混淆**；
+用唯一约束 `observations_single_successor`（`corrects_observation_id`）保证
+**每个前驱至多一个修正后继**，作为并发竞争裁决的基石。
 
 ---
 
@@ -157,7 +206,9 @@ FUSION_TEST_PG_URL="postgresql+psycopg://postgres@localhost/fusion_test" \
 | 幂等去重、批次原子回滚、缺测/0 落库约束、四源聚合 | [`tests/test_ingestion.py`](tests/test_ingestion.py) |
 | 质量优先级、事件版本轴、修正不覆盖、跨 UTC 日界、解释链有序 | [`tests/test_aggregation.py`](tests/test_aggregation.py) |
 | 重放顺序无关 + 重复 + 分批的确定性、单 OPEN 版本（属性测试） | [`tests/test_property_determinism.py`](tests/test_property_determinism.py) |
-| 接入/检索/详情 API、OpenAPI、校验错误、API 幂等 | [`tests/test_api.py`](tests/test_api.py) |
+| 接入/检索/详情 API、OpenAPI、校验错误、API 幂等、修正端点冲突码 | [`tests/test_api.py`](tests/test_api.py) |
+| 预期有效前驱、竞争修正稳定冲突码、单后继约束、原记录不覆盖（SQLite+PG） | [`tests/test_corrections.py`](tests/test_corrections.py) |
+| keyset 游标分页、翻页中插入迟到记录+重算不重复/不漏项、cursor 绑定筛选 | [`tests/test_pagination.py`](tests/test_pagination.py) |
 
 ---
 
@@ -171,10 +222,12 @@ app/
   dbtypes.py         可移植类型 GUID / UTCDateTime / JSONType
   db_base.py         声明式基类 + 命名约定
   models.py          ORM 模型（Observation / ImpactEvent / ImpactEvidence）
-  schemas.py         Pydantic 接入/输出模型 + 校验
+  schemas.py         Pydantic 接入/输出模型 + 校验（含 CorrectionIn）
   normalization.py   单位标准化 + dedup 键
   engine.py          确定性聚合引擎（纯函数式重算）
-  service.py         接入服务层（幂等 + 原子）
+  service.py         接入 + 修正服务层（幂等 / 原子 / 并发裁决）
+  errors.py          领域异常与稳定错误码
+  pagination.py      绑定筛选条件的 keyset 游标编解码
   main.py            FastAPI 应用与路由
   seed.py            初始五条证据
   cli.py             init-db / seed / reset

@@ -103,9 +103,9 @@ def test_naive_datetime_rejected(client):
 def test_search_by_source_type(client):
     client.post("/observations", json={"observations": [_payload()]})
     r = client.get("/observations", params={"source_type": "rainfall"})
-    assert r.json()["count"] == 1
+    assert len(r.json()["items"]) == 1
     r2 = client.get("/observations", params={"source_type": "water_level"})
-    assert r2.json()["count"] == 0
+    assert len(r2.json()["items"]) == 0
 
 
 def test_openapi_available(client):
@@ -113,6 +113,7 @@ def test_openapi_available(client):
     assert r.status_code == 200
     spec = r.json()
     assert "/observations" in spec["paths"]
+    assert "/corrections" in spec["paths"]
     assert "/impact-events/{event_id}" in spec["paths"]
 
 
@@ -121,4 +122,31 @@ def test_duplicate_replay_via_api_idempotent(client):
     client.post("/observations", json={"observations": [p]})
     r = client.post("/observations", json={"observations": [p, p]})
     assert r.json()["inserted"] == []
-    assert client.get("/observations").json()["count"] == 1
+    assert len(client.get("/observations").json()["items"]) == 1
+
+
+def test_correction_endpoint_and_stale_conflict(client):
+    # 落一条带 external_id 的原始雨量。
+    client.post("/observations", json={"observations": [
+        _payload(external_id="rain-001", value=40.0),
+    ]})
+    # 提交修正 003（预期前驱=rain-001）。
+    ok = client.post("/corrections", json={
+        "predecessor_external_id": "rain-001",
+        "expected_predecessor_external_id": "rain-001",
+        "correction": _payload(external_id="rain-003", value=43.0,
+                               received_at="2026-08-01T09:30:00+08:00"),
+    })
+    assert ok.status_code == 201
+    # 竞争修正 004 仍以为前驱=rain-001（陈旧）→ 稳定 409。
+    conflict = client.post("/corrections", json={
+        "predecessor_external_id": "rain-001",
+        "expected_predecessor_external_id": "rain-001",
+        "correction": _payload(external_id="rain-004", value=41.0,
+                               received_at="2026-08-01T09:31:00+08:00"),
+    })
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] in {"predecessor_mismatch", "correction_conflict"}
+    # 原记录未被覆盖；有效值取修正后的 43.0。
+    ev = client.get("/impact-events").json()["items"][0]
+    assert ev["summary"]["max_rainfall_mm"] == 43.0

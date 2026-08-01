@@ -27,6 +27,7 @@ SEED_PAYLOADS: list[ObservationIn] = [
         quality=Quality.VERIFIED,
         value=42.5,
         unit="mm",
+        external_id="rain-20260801-001",
         attributes={"station": "R-hz-001"},
     ),
     ObservationIn(
