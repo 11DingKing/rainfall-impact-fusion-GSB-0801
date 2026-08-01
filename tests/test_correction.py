@@ -1,6 +1,7 @@
 """修正链：有效前驱条件、并发单胜者、稳定冲突码、rejected 记录保留。"""
 from __future__ import annotations
 
+import json
 import threading
 
 from app.seed import SEED_OBSERVATIONS
@@ -163,3 +164,103 @@ def test_concurrent_competing_corrections(client):
     assert roles[winner] == "effective"
     assert roles[loser] == "rejected_correction"
     assert event["peak_rainfall_mm"] == ("43.000" if s3 == "accepted" else "41.000")
+
+
+def _c005():
+    c = _c003()
+    c.update(
+        {
+            "observation_id": "rain-20260731-005",
+            "value": "44.5",
+            "received_at": "2026-08-01T10:05:00+08:00",
+            "corrects": "rain-20260731-003",
+            "detail": "对获胜链头的再修正 44.5mm",
+        }
+    )
+    return c
+
+
+def _c006():
+    return {
+        "observation_id": "rain-20260731-006",
+        "source_type": "rainfall",
+        "region_code": "330102",
+        "occurred_at": "2026-08-01T04:10:00+08:00",
+        "received_at": "2026-08-01T04:15:00+08:00",
+        "quality": "verified",
+        "value": "0",
+        "unit": "mm",
+        "detail": "实测无降雨（0 不是缺测）",
+    }
+
+
+def test_redelivery_does_not_drift(client):
+    """重复投递获胜修正：聚合、链头、页序均不漂移；0 与 missing 保持可区分。"""
+    _ingest(client, SEED_OBSERVATIONS)
+    assert _ingest(client, [_c003()]).status_code == 200
+    assert _ingest(client, [_c004()]).status_code == 409
+    assert _ingest(client, [_c005()]).status_code == 200
+    assert _ingest(client, [_c006()]).status_code == 200
+
+    # 0 与 missing 继续可区分
+    o6 = client.get("/api/v1/observations/rain-20260731-006").json()
+    assert o6["value"] == "0.000" and o6["quality"] == "verified"
+    o2 = client.get("/api/v1/observations/rain-20260731-002").json()
+    assert o2["value"] is None and o2["quality"] == "missing"
+
+    # 解释链完整保留 001、获胜修正 003、005
+    event = _event(client)
+    assert event["version"] == 9
+    assert event["peak_rainfall_mm"] == "44.500"  # 0 是有效值但不拉低峰值，null 不参与
+    roles = _roles(event)
+    assert roles["rain-20260731-001"] == "superseded"
+    assert roles["rain-20260731-003"] == "superseded"
+    assert roles["rain-20260731-004"] == "rejected_correction"
+    assert roles["rain-20260731-005"] == "effective"
+    assert roles["rain-20260731-006"] == "effective"
+
+    # 链头：003 -> 005，005 无后继
+    assert (
+        client.get("/api/v1/observations/rain-20260731-003").json()["corrected_by"]
+        == "rain-20260731-005"
+    )
+    assert (
+        client.get("/api/v1/observations/rain-20260731-005").json()["corrected_by"] is None
+    )
+
+    def full_pages():
+        pages, cursor = [], None
+        while True:
+            params = {"region_code": "330102", "limit": 3}
+            if cursor:
+                params["cursor"] = cursor
+            page = client.get("/api/v1/observations", params=params).json()
+            pages.append([o["observation_id"] for o in page["items"]])
+            cursor = page["next_cursor"]
+            if cursor is None:
+                return pages
+
+    def event_snapshot():
+        return json.dumps(_event(client), sort_keys=True, ensure_ascii=False)
+
+    pages_before = full_pages()
+    assert pages_before == [
+        ["rain-20260731-001", "rain-20260731-003", "rain-20260731-004"],
+        ["rain-20260731-005", "rain-20260731-006", "rain-20260731-002"],
+        ["river-20260731-001", "rpt-20260731-001", "hz-20260731-001"],
+    ]
+    snapshot_before = event_snapshot()
+
+    # 重复投递 005（幂等）
+    again = _ingest(client, [_c005()])
+    assert again.status_code == 200
+    body = again.json()
+    assert body["created"] == 0 and body["duplicates"] == 1 and body["rejected"] == 0
+
+    # 聚合、链头、页序零漂移
+    assert event_snapshot() == snapshot_before
+    assert full_pages() == pages_before
+    assert (
+        client.get("/api/v1/observations/rain-20260731-003").json()["corrected_by"]
+        == "rain-20260731-005"
+    )
