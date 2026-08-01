@@ -111,6 +111,7 @@ def submit_correction(
     return {
         "correction": _obs_out(result.correction),
         "affected_event_keys": sorted(result.affected_keys),
+        "replayed": result.replayed,
     }
 
 

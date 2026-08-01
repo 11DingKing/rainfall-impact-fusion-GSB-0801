@@ -180,3 +180,102 @@ def test_impact_events_pagination_by_key_no_dup_after_recompute(client):
     # 6 个 key，翻页无重复、无遗漏（重算改变内容但不改 key 排序位置）。
     assert len(seen_keys) == len(set(seen_keys))
     assert len(set(seen_keys)) == 6
+
+
+def test_replay_correction_midway_page_order_and_aggregation_stable(client):
+    """用第 2 轮 cursor 继续翻页并重复投递 005：聚合、链头、页序都不漂移。
+
+    造多个 region（各成一个 event_key）以产生多页；建立 001→003（第 2 轮获胜链头）
+    →005 的修正链；拿到第 1 页 cursor 后，重复投递 005（幂等），再用该 cursor 续翻，
+    断言页序与已重算 key 的聚合、有效链头均不变。
+    """
+    corr_region = "330102"
+
+    # 6 个 region → 6 个 event_key，保证分页有多页。
+    obs = [_event(f"R{i:03d}", "2026-08-01T08:00:00+08:00",
+                  "2026-08-01T08:05:00+08:00", float(i + 1), f"ev-{i:03d}")
+           for i in range(6)]
+    # 修正链所在 region：001 原始记录。
+    obs.append(_event(corr_region, "2026-08-01T03:30:00+08:00",
+                      "2026-08-01T03:35:00+08:00", 40.0, "rain-20260731-001"))
+    assert client.post("/observations", json={"observations": obs}).status_code == 201
+
+    def _corr(ext, val, recv, pred, expect):
+        return {"predecessor_external_id": pred,
+                "expected_predecessor_external_id": expect,
+                "correction": _event(corr_region, "2026-08-01T03:30:00+08:00",
+                                      recv, val, ext)}
+
+    # 第 2 轮获胜链头 003。
+    assert client.post("/corrections", json=_corr(
+        "rain-20260731-003", 43.0, "2026-08-01T09:30:00+08:00",
+        "rain-20260731-001", "rain-20260731-001")).status_code == 201
+    # 第 3 轮 005 修正获胜链头 003。
+    assert client.post("/corrections", json=_corr(
+        "rain-20260731-005", 45.0, "2026-08-01T10:30:00+08:00",
+        "rain-20260731-001", "rain-20260731-003")).status_code == 201
+
+    # 全量翻一遍作为基准页序。
+    def drain(inject=None):
+        keys, cursor, idx = [], None, 0
+        while True:
+            params = {"page_size": 2}
+            if cursor:
+                params["cursor"] = cursor
+            body = client.get("/impact-events", params=params).json()
+            keys.extend(it["event_key"] for it in body["items"])
+            idx += 1
+            if inject and idx == 1:
+                inject()
+            cursor = body["next_cursor"]
+            if cursor is None:
+                break
+        return keys
+
+    baseline_keys = drain()
+
+    # 记录修正 region 的有效链头/聚合基准。
+    def corr_event():
+        return next(it for it in
+                    client.get("/impact-events",
+                               params={"region_code": corr_region}).json()["items"])
+    ev_before = corr_event()
+    head_before = ev_before["summary"]["max_rainfall_mm"]
+    hash_before = ev_before["content_hash"]
+
+    # 第 2 页 cursor：先取第 1 页拿 cursor。
+    first = client.get("/impact-events", params={"page_size": 2}).json()
+    round2_cursor = first["next_cursor"]
+    assert round2_cursor
+
+    # 用第 2 轮 cursor 续翻，并在翻页中重复投递 005（幂等重放）。
+    def replay_005():
+        r = client.post("/corrections", json=_corr(
+            "rain-20260731-005", 45.0, "2026-08-01T10:30:00+08:00",
+            "rain-20260731-001", "rain-20260731-003"))
+        assert r.status_code == 201
+        assert r.json()["replayed"] is True  # 幂等 no-op
+
+    replay_005()  # 重复投递
+    seen = [it["event_key"] for it in first["items"]]
+    cursor = round2_cursor
+    while cursor:
+        body = client.get("/impact-events", params={"page_size": 2, "cursor": cursor}).json()
+        seen.extend(it["event_key"] for it in body["items"])
+        cursor = body["next_cursor"]
+
+    # 页序与基准完全一致，无重复无漏项。
+    assert seen == baseline_keys
+    assert len(seen) == len(set(seen))
+
+    # 修正 region 的有效链头与聚合不漂移。
+    ev_after = corr_event()
+    assert ev_after["summary"]["max_rainfall_mm"] == head_before == 45.0
+    assert ev_after["content_hash"] == hash_before
+
+    # 重放未新增观测行（005 仍只有一条）。
+    obs_list = client.get("/observations",
+                          params={"region_code": corr_region, "page_size": 500}).json()
+    ext_ids = [o["external_id"] for o in obs_list["items"]]
+    assert ext_ids.count("rain-20260731-005") == 1
+    assert {"rain-20260731-001", "rain-20260731-003", "rain-20260731-005"} <= set(ext_ids)

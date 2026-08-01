@@ -89,9 +89,17 @@ def ingest_batch(session: Session, payloads: Sequence[ObservationIn]) -> IngestR
 
 
 class CorrectionResult:
-    def __init__(self, correction: Observation, affected_keys: set[str]) -> None:
+    def __init__(
+        self,
+        correction: Observation,
+        affected_keys: set[str],
+        *,
+        replayed: bool = False,
+    ) -> None:
         self.correction = correction
         self.affected_keys = affected_keys
+        # replayed=True 表示这是对既有修正的重复投递（幂等 no-op），未新增行。
+        self.replayed = replayed
 
 
 def _find_by_external(session: Session, external_id: str) -> Observation | None:
@@ -135,10 +143,29 @@ def apply_correction(session: Session, payload: CorrectionIn) -> CorrectionResul
             f"被修正前驱不存在: {payload.predecessor_external_id!r}"
         )
 
-    head = _effective_head(session, predecessor)
     expected = (
         payload.expected_predecessor_external_id or payload.predecessor_external_id
     )
+
+    # 幂等重放：若该修正的 external_id 已存在，视为重复投递（at-least-once），
+    # 直接返回既有记录、不新增行、不重算，从而聚合/链头/页序都不漂移。
+    corr_external = payload.correction.external_id
+    if corr_external is not None:
+        existing = _find_by_external(session, corr_external)
+        if existing is not None:
+            expected_obs = _find_by_external(session, expected)
+            same_target = (
+                expected_obs is not None
+                and existing.corrects_observation_id == expected_obs.observation_id
+            )
+            if not same_target:
+                # 同一 external_id 却指向不同前驱（或非修正记录）→ 稳定冲突。
+                raise CorrectionConflictError(
+                    f"external_id {corr_external!r} 已存在且前驱不一致，原记录未被覆盖"
+                )
+            return CorrectionResult(existing, set(), replayed=True)
+
+    head = _effective_head(session, predecessor)
     if head.external_id != expected:
         raise PredecessorMismatchError(
             f"预期有效前驱 {expected!r} 与当前有效链头 {head.external_id!r} 不一致"

@@ -116,6 +116,13 @@ curl -X POST http://127.0.0.1:8000/corrections \
 错误码稳定、机器可读：`predecessor_not_found`(404)、`predecessor_mismatch`(409)、
 `correction_conflict`(409)、`invalid_cursor`(400)。见 [`app/errors.py`](app/errors.py)。
 
+**幂等重放（at-least-once）**：修正按 `correction.external_id` 幂等。重复投递同一
+修正（同 external_id 且指向同一有效前驱）不新增行、不重算，响应 `replayed: true`，
+聚合、有效链头与页序均不漂移；若同一 external_id 指向不同前驱则返回
+`correction_conflict`，原记录不覆盖。多轮修正（如 `001 → 003 → 005`）沿链推进，
+数值为 `0` 的观测与 `missing` 始终可区分，解释链完整保留链上各记录（`001`/获胜修正
+/最新修正）。
+
 ### Keyset 游标分页
 
 列表接口用 **绑定筛选条件** 的不透明 `cursor` 取代 offset：
@@ -207,8 +214,8 @@ FUSION_TEST_PG_URL="postgresql+psycopg://postgres@localhost/fusion_test" \
 | 质量优先级、事件版本轴、修正不覆盖、跨 UTC 日界、解释链有序 | [`tests/test_aggregation.py`](tests/test_aggregation.py) |
 | 重放顺序无关 + 重复 + 分批的确定性、单 OPEN 版本（属性测试） | [`tests/test_property_determinism.py`](tests/test_property_determinism.py) |
 | 接入/检索/详情 API、OpenAPI、校验错误、API 幂等、修正端点冲突码 | [`tests/test_api.py`](tests/test_api.py) |
-| 预期有效前驱、竞争修正稳定冲突码、单后继约束、原记录不覆盖（SQLite+PG） | [`tests/test_corrections.py`](tests/test_corrections.py) |
-| keyset 游标分页、翻页中插入迟到记录+重算不重复/不漏项、cursor 绑定筛选 | [`tests/test_pagination.py`](tests/test_pagination.py) |
+| 预期有效前驱、竞争修正稳定冲突码、单后继约束、原记录不覆盖、多轮修正+0/missing 可区分+幂等重放（SQLite+PG） | [`tests/test_corrections.py`](tests/test_corrections.py) |
+| keyset 游标分页、翻页中插入迟到记录+重算不重复/不漏项、cursor 绑定筛选、重放修正页序/聚合不漂移 | [`tests/test_pagination.py`](tests/test_pagination.py) |
 
 ---
 

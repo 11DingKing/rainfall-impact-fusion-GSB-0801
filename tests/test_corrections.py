@@ -267,3 +267,112 @@ def test_pg_true_concurrent_race():
     a.close(); b.close()
     Base.metadata.drop_all(eng)
     eng.dispose()
+
+
+def _obs006_zero() -> ObservationIn:
+    """值为 0、质量 verified 的雨量（0 ≠ missing）。"""
+    return ObservationIn(
+        source_type="rainfall", region_code=REGION,
+        occurred_at="2026-08-01T04:00:00+08:00",
+        received_at="2026-08-01T04:05:00+08:00",
+        quality="verified", value=0.0, unit="mm",
+        external_id="rain-20260731-006",
+    )
+
+
+def _explanation_external_ids(session, ev) -> set[str]:
+    ids = set()
+    for step in ev.explanation:
+        obs = session.get(Observation, uuid.UUID(step["observation_id"]))
+        if obs is not None and obs.external_id:
+            ids.add(obs.external_id)
+    return ids
+
+
+def test_round3_correct_winning_head_with_zero_and_replay(maker):
+    """第 3 轮修正获胜链头 003→005；新增值为 0 的 006；重放 005 不漂移。
+
+    覆盖用户场景：
+    * 002 轮竞争后 003 为获胜链头；005 修正 003 成为新链头。
+    * 006 值为 0 且 verified：0 与 missing 继续可区分。
+    * 解释链完整保留 001、获胜修正 003、005。
+    * 重复投递 005（幂等）后，聚合/有效链头不漂移。
+    """
+    s = maker()
+    ingest_batch(s, [_rain001()])
+    s.commit()
+
+    # 第 2 轮：003 战胜 004 成为获胜链头。
+    apply_correction(s, CorrectionIn(
+        predecessor_external_id="rain-20260731-001",
+        expected_predecessor_external_id="rain-20260731-001",
+        correction=_correction("rain-20260731-003", 43.0,
+                               "2026-08-01T09:30:00+08:00")))
+    s.commit()
+    with pytest.raises((CorrectionConflictError, PredecessorMismatchError)):
+        apply_correction(s, CorrectionIn(
+            predecessor_external_id="rain-20260731-001",
+            expected_predecessor_external_id="rain-20260731-001",
+            correction=_correction("rain-20260731-004", 41.0,
+                                   "2026-08-01T09:31:00+08:00")))
+    s.rollback()
+
+    # 第 3 轮：005 修正获胜链头 003（预期有效前驱=003）。
+    r5 = apply_correction(s, CorrectionIn(
+        predecessor_external_id="rain-20260731-001",
+        expected_predecessor_external_id="rain-20260731-003",
+        correction=_correction("rain-20260731-005", 45.0,
+                               "2026-08-01T10:30:00+08:00")))
+    s.commit()
+    assert r5.replayed is False
+
+    # 新增值为 0 的 006（普通观测，非修正）。
+    ingest_batch(s, [_obs006_zero()])
+    s.commit()
+
+    def open_event():
+        return s.scalars(select(ImpactEvent).where(
+            ImpactEvent.region_code == REGION,
+            ImpactEvent.status == ImpactStatus.OPEN)).one()
+
+    ev = open_event()
+    # 0 与 missing 可区分：006 落库值为 0.0（非 None），且 has_missing 为 False。
+    o006 = s.scalars(select(Observation).where(
+        Observation.external_id == "rain-20260731-006")).one()
+    assert o006.value == 0.0 and o006.value is not None
+    assert o006.quality is Quality.VERIFIED
+    assert ev.summary["has_missing"] is False
+    # 有效链头为 005 的值 45.0（0 不会顶替、也不被 missing 混淆）。
+    assert ev.summary["max_rainfall_mm"] == 45.0
+
+    # 解释链完整保留 001、获胜修正 003、005（外加 006）。
+    chain_ext = _explanation_external_ids(s, ev)
+    assert {"rain-20260731-001", "rain-20260731-003", "rain-20260731-005"} <= chain_ext
+    assert "rain-20260731-006" in chain_ext
+
+    # 快照：重放前的有效链头与聚合。
+    head_before = ev.summary["max_rainfall_mm"]
+    hash_before = ev.content_hash
+    n_obs_before = s.scalars(select(func.count()).select_from(Observation)).one()
+
+    # 重复投递 005（at-least-once 重放）→ 幂等 no-op，不新增行、不漂移。
+    r5_again = apply_correction(s, CorrectionIn(
+        predecessor_external_id="rain-20260731-001",
+        expected_predecessor_external_id="rain-20260731-003",
+        correction=_correction("rain-20260731-005", 45.0,
+                               "2026-08-01T10:30:00+08:00")))
+    s.commit()
+    assert r5_again.replayed is True
+    assert r5_again.correction.observation_id == r5.correction.observation_id
+
+    n_obs_after = s.scalars(select(func.count()).select_from(Observation)).one()
+    ev_after = open_event()
+    assert n_obs_after == n_obs_before               # 无新增行
+    assert ev_after.summary["max_rainfall_mm"] == head_before  # 链头不漂移
+    assert ev_after.content_hash == hash_before      # 聚合不漂移
+    # 005 仍是 003 的唯一后继。
+    succ = s.scalars(select(func.count()).select_from(Observation).where(
+        Observation.corrects_observation_id == r5.correction.corrects_observation_id
+    )).one()
+    assert succ == 1
+    s.close()
