@@ -82,7 +82,7 @@ def upgrade() -> None:
         sa.Column("region_code", sa.String(length=16), nullable=False),
         sa.Column("started_at", UTCDateTime(), nullable=False),
         sa.Column("ended_at", UTCDateTime(), nullable=False),
-        sa.Column("version", sa.Integer(), nullable=False),
+        sa.Column("version", sa.BigInteger(), nullable=False),
         sa.Column("version_hash", sa.String(length=32), nullable=False),
         sa.Column(
             "status", sa.String(length=24), nullable=False, server_default="active"

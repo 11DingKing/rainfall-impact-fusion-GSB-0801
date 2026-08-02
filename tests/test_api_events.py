@@ -65,7 +65,8 @@ def test_seed_data_produces_single_impact_event(client):
     assert resp.status_code == 201, resp.text
 
     events = client.get("/api/v1/events").json()
-    assert events["total"] == 1
+    assert len(events["items"]) == 1
+    assert events["next_cursor"] is None
     event = events["items"][0]
     assert event["region_code"] == "330106"
     assert event["event_key"] == "330106:2026-07-14T23"
@@ -114,4 +115,5 @@ def test_event_detail_not_found(client):
 def test_events_filter_by_region(client):
     client.post("/api/v1/observations/ingest", json=_full_batch())
     resp = client.get("/api/v1/events", params={"region_code": "999999"})
-    assert resp.json()["total"] == 0
+    assert resp.json()["items"] == []
+    assert resp.json()["next_cursor"] is None

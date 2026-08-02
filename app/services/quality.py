@@ -59,12 +59,13 @@ def resolve_quality(
 
 
 def active_record_key(
-    quality_rank: int, received_at: datetime, observation_id: str
-) -> tuple[int, datetime, str]:
+    quality_rank: int, received_at: datetime, record_id: int
+) -> tuple[int, datetime, int]:
     """Sort key for choosing the active record in a correction chain.
 
-    Highest quality wins; ties are broken by the latest ``received_at`` and then
-    by ``observation_id`` (lexicographically largest) so the choice is fully
-    deterministic.
+    Priority: highest quality rank, then latest ``received_at``, then the
+    highest primary key.  The ``id`` tiebreaker guarantees a later correction
+    (always inserted after the original) supersedes the original when quality
+    and receipt time are equal, and keeps the choice fully deterministic.
     """
-    return (quality_rank, received_at, observation_id)
+    return (quality_rank, received_at, record_id)

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Float,
     ForeignKey,
@@ -100,8 +101,9 @@ class ImpactEvent(Base):
     started_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     ended_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     # Content-addressed version: identical event state -> identical version,
-    # regardless of the order observations were replayed.
-    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    # regardless of the order observations were replayed. BigInteger because the
+    # value is derived from 8 hex digits (up to 2^32-1).
+    version: Mapped[int] = mapped_column(BigInteger, nullable=False)
     version_hash: Mapped[str] = mapped_column(String(32), nullable=False)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="active")
     summary: Mapped[dict] = mapped_column(JSON, nullable=False)

@@ -15,7 +15,9 @@ from app.schemas.observation import (
 from app.services.ingestion import ingest_batch
 
 REGION_CODE = "330106"
+REGION_330102 = "330102"
 SEED_BATCH_ID = "seed-0001"
+SEED_BATCH_ID_330102 = "seed-0002"
 
 SEED_ITEMS = [
     RainfallInput(
@@ -70,16 +72,30 @@ SEED_ITEMS = [
     ),
 ]
 
+SEED_ITEMS_330102 = [
+    RainfallInput(
+        observation_id="rain-20260731-001",
+        region_code=REGION_330102,
+        occurred_at="2026-08-01T03:00:00+08:00",
+        received_at="2026-08-01T03:05:00+08:00",
+        station_id="STA-330102",
+        rainfall=40.0,
+        unit="mm",
+        quality="provisional",
+    ),
+]
+
 
 def seed() -> None:
     Base.metadata.create_all(bind=engine)
     settings = get_settings()
 
     with SessionLocal() as session:
+        all_items = SEED_ITEMS + SEED_ITEMS_330102
         existing_ids = set(
             session.scalars(
                 select(Observation.observation_id).where(
-                    Observation.observation_id.in_([i.observation_id for i in SEED_ITEMS])
+                    Observation.observation_id.in_([i.observation_id for i in all_items])
                 )
             ).all()
         )
@@ -87,12 +103,19 @@ def seed() -> None:
             print(f"Seed skipped: {len(existing_ids)} seed observations already exist.")
             return
 
-        request = IngestRequest(batch_id=SEED_BATCH_ID, items=SEED_ITEMS)
-        result = ingest_batch(session, request, settings)
+        result = ingest_batch(
+            session, IngestRequest(batch_id=SEED_BATCH_ID, items=SEED_ITEMS), settings
+        )
+        result_2 = ingest_batch(
+            session,
+            IngestRequest(batch_id=SEED_BATCH_ID_330102, items=SEED_ITEMS_330102),
+            settings,
+        )
         print(
-            f"Seeded {result.accepted} observations "
-            f"(duplicates={result.duplicates}, corrected={result.corrected}); "
-            f"events={result.event_keys}"
+            f"Seeded {result.accepted + result_2.accepted} observations "
+            f"(duplicates={result.duplicates + result_2.duplicates}, "
+            f"corrected={result.corrected + result_2.corrected}); "
+            f"events={result.event_keys + result_2.event_keys}"
         )
 
 

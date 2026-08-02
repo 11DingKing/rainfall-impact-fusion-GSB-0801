@@ -19,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _rainfall(obs_id, value, quality="verified", corrects=None):
+def _rainfall(obs_id, value, quality="verified", corrects=None, expected=None):
     return RainfallInput(
         observation_id=obs_id,
         region_code="330106",
@@ -30,6 +30,7 @@ def _rainfall(obs_id, value, quality="verified", corrects=None):
         unit="mm",
         quality=quality,
         corrects_observation_id=corrects,
+        expected_active_observation_id=expected,
     )
 
 
@@ -139,8 +140,53 @@ def test_pg_batch_atomicity(pg_engine):
     settings = Settings(database_url=PG_URL, auto_aggregate=True)
     good = _rainfall("r0", 1.0)
     bad = _rainfall("r1", 2.0, corrects="ghost")
-    with Session() as session:
-        with pytest.raises(Exception):
-            ingest_batch(session, IngestRequest(items=[good, bad]), settings)
+    with Session() as session, pytest.raises(Exception):  # noqa: B017 - any failure must roll back
+        ingest_batch(session, IngestRequest(items=[good, bad]), settings)
     with Session() as session:
         assert session.query(Observation).count() == 0
+
+
+def test_pg_concurrent_corrections_only_one_wins(pg_engine):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services.errors import ConflictError
+
+    Session = sessionmaker(bind=pg_engine, autoflush=False, expire_on_commit=False, future=True)
+    settings = Settings(database_url=PG_URL, auto_aggregate=True)
+    with Session() as session:
+        ingest_batch(session, IngestRequest(items=[_rainfall("orig", 40.0)]), settings)
+
+    results: list[str] = []
+
+    def worker(obs_id: str, value: float) -> None:
+        with Session() as session:
+            try:
+                item = _rainfall(
+                    obs_id, value, quality="verified",
+                    corrects="orig", expected="orig",
+                )
+                ingest_batch(session, IngestRequest(items=[item]), settings)
+                results.append("ok")
+            except ConflictError:
+                results.append("conflict")
+
+    barrier = threading.Barrier(2)
+
+    def synced(obs_id: str, value: float) -> None:
+        barrier.wait()
+        worker(obs_id, value)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(synced, "corr-a", 43.0)
+        f2 = pool.submit(synced, "corr-b", 41.0)
+        f1.result()
+        f2.result()
+
+    assert sorted(results) == ["conflict", "ok"]
+    with Session() as session:
+        original = session.scalars(
+            select(Observation).where(Observation.observation_id == "orig")
+        ).one()
+        assert original.value == 40.0
+        assert session.query(Observation).count() == 2

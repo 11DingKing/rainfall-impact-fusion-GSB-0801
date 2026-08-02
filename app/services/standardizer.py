@@ -29,6 +29,7 @@ class StandardizedRecord:
     unit: str
     original_payload: dict
     corrects_observation_id: str | None
+    expected_active_observation_id: str | None
 
 
 def _standardize_rainfall(item: RainfallInput) -> tuple[float | None, str, bool, dict]:
@@ -124,4 +125,5 @@ def standardize(item: ObservationInput) -> StandardizedRecord:
         unit=unit,
         original_payload=payload,
         corrects_observation_id=item.corrects_observation_id,
+        expected_active_observation_id=item.expected_active_observation_id,
     )

@@ -1,5 +1,5 @@
 from app.schemas.batch import BatchOut
-from app.schemas.event import EventListOut, EventOut, EventSummary, EvidenceItem
+from app.schemas.event import EventOut, EventPage, EventSummary, EvidenceItem
 from app.schemas.observation import (
     CorrectionRequest,
     FieldReportInput,
@@ -8,14 +8,15 @@ from app.schemas.observation import (
     IngestResult,
     ObservationInput,
     ObservationOut,
+    ObservationPage,
     RainfallInput,
     WaterLevelInput,
 )
 
 __all__ = [
     "BatchOut",
-    "EventListOut",
     "EventOut",
+    "EventPage",
     "EventSummary",
     "EvidenceItem",
     "CorrectionRequest",
@@ -25,6 +26,7 @@ __all__ = [
     "IngestResult",
     "ObservationInput",
     "ObservationOut",
+    "ObservationPage",
     "RainfallInput",
     "WaterLevelInput",
 ]

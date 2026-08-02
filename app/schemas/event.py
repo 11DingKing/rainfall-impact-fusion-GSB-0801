@@ -51,6 +51,6 @@ class EventOut(BaseModel):
     updated_at: RFC3339DateTime
 
 
-class EventListOut(BaseModel):
-    total: int
+class EventPage(BaseModel):
     items: list[EventOut]
+    next_cursor: str | None = None

@@ -71,12 +71,12 @@ def select_active(chain: Sequence[Evidence]) -> Evidence:
     """Pick the authoritative record of a correction chain.
 
     Priority: highest quality rank, then latest ``received_at``, then the
-    lexicographically smallest ``observation_id``.  A lower-quality correction
-    can therefore never downgrade a higher-quality original.
+    highest primary key (a later correction supersedes).  A lower-quality
+    correction can therefore never downgrade a higher-quality original.
     """
     return max(
         chain,
-        key=lambda r: active_record_key(r.quality.rank, r.received_at, r.observation_id),
+        key=lambda r: active_record_key(r.quality.rank, r.received_at, r.id),
     )
 
 

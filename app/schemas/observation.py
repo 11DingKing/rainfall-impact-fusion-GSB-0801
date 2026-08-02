@@ -20,6 +20,15 @@ class _BaseInput(BaseModel):
         default=None,
         description="observation_id of the record this one corrects. The original is kept.",
     )
+    expected_active_observation_id: str | None = Field(
+        default=None,
+        description=(
+            "Optimistic-concurrency predecessor: the observation_id this client "
+            "believes is the current active head of the correction chain. The server "
+            "rejects the correction with code 'stale_active_predecessor' if another "
+            "correction has already become active. Required on /observations/correct."
+        ),
+    )
 
 
 class RainfallInput(_BaseInput):
@@ -103,9 +112,23 @@ class IngestResult(BaseModel):
     event_keys: list[str]
 
 
+class ObservationPage(BaseModel):
+    items: list[ObservationOut]
+    next_cursor: str | None = None
+
+
 class CorrectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     corrects_observation_id: str
+    expected_active_observation_id: str = Field(
+        ...,
+        min_length=1,
+        description=(
+            "The observation_id the client currently sees as the active head of "
+            "the chain. The server rejects the request with 409 "
+            "'stale_active_predecessor' if it no longer matches."
+        ),
+    )
     item: ObservationInput
 
     @field_validator("item")

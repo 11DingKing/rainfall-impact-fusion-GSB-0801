@@ -113,11 +113,11 @@ def test_search_filters(client):
         },
     )
     rainfall = client.get("/api/v1/observations", params={"source_type": "rainfall"}).json()
-    assert len(rainfall) == 1
-    assert rainfall[0]["observation_id"] == "r1"
+    assert len(rainfall["items"]) == 1
+    assert rainfall["items"][0]["observation_id"] == "r1"
 
     by_region = client.get("/api/v1/observations", params={"region_code": "330106"}).json()
-    assert len(by_region) == 2
+    assert len(by_region["items"]) == 2
 
 
 def test_batch_id_must_be_unique(client):
