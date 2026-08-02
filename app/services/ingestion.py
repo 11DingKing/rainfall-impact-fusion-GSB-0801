@@ -12,7 +12,7 @@ from app.models.observation import ImpactEvent, IngestionBatch, Observation
 from app.schemas.observation import IngestRequest, IngestResult
 from app.services.aggregator import rebuild_events
 from app.services.corrections import assert_expected_predecessor, lock_correction_chain
-from app.services.errors import ConflictError, ValidationError
+from app.services.errors import ConflictError, NotFoundError, ValidationError
 from app.services.standardizer import StandardizedRecord, standardize
 
 
@@ -30,6 +30,20 @@ def _is_exact_duplicate(
         and dict(existing.original_payload or {}) == std.original_payload
         and existing.corrected_id == corrected_pk
     )
+
+
+def _resolve_corrected_pk(session: Session, corrects_observation_id: str) -> int:
+    """Look up the target row's primary key for a correction (no row lock)."""
+    target = session.scalars(
+        select(Observation.id).where(
+            Observation.observation_id == corrects_observation_id
+        )
+    ).first()
+    if target is None:
+        raise NotFoundError(
+            f"corrects_observation_id '{corrects_observation_id}' does not exist"
+        )
+    return target
 
 
 def ingest_batch(
@@ -62,27 +76,27 @@ def ingest_batch(
         session.flush()
 
         for std in standardized:
-            corrected_pk: int | None = None
-            if std.corrects_observation_id is not None:
-                if std.corrects_observation_id == std.observation_id:
-                    raise ValidationError("A correction must use a new observation_id")
-                _, active, members = lock_correction_chain(
-                    session, std.corrects_observation_id
-                )
-                target = next(
-                    m
-                    for m in members
-                    if m.observation_id == std.corrects_observation_id
-                )
-                corrected_pk = target.id
-                assert_expected_predecessor(
-                    active, std.expected_active_observation_id
-                )
+            if (
+                std.corrects_observation_id is not None
+                and std.corrects_observation_id == std.observation_id
+            ):
+                raise ValidationError("A correction must use a new observation_id")
 
             existing = session.scalars(
-                select(Observation).where(Observation.observation_id == std.observation_id)
+                select(Observation).where(
+                    Observation.observation_id == std.observation_id
+                )
             ).first()
 
+            corrected_pk: int | None = None
+            if std.corrects_observation_id is not None:
+                corrected_pk = _resolve_corrected_pk(
+                    session, std.corrects_observation_id
+                )
+
+            # Duplicate detection runs BEFORE the chain lock so re-delivering an
+            # already-committed correction is idempotent even if the chain head
+            # has advanced past the client's expected predecessor.
             if existing is not None:
                 if _is_exact_duplicate(existing, std, corrected_pk):
                     duplicates += 1
@@ -90,6 +104,14 @@ def ingest_batch(
                 raise ConflictError(
                     f"observation_id '{std.observation_id}' already exists with different data; "
                     "submit a correction with a new observation_id instead of overwriting"
+                )
+
+            if std.corrects_observation_id is not None:
+                _, active, _ = lock_correction_chain(
+                    session, std.corrects_observation_id
+                )
+                assert_expected_predecessor(
+                    active, std.expected_active_observation_id
                 )
 
             obs = Observation(
