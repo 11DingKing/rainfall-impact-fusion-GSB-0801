@@ -47,8 +47,9 @@ def test_ingest_rainfall_and_fetch_event(client):
     assert occurred_at.endswith("+00:00") or occurred_at.endswith("Z")
 
     events = client.get("/api/v1/events").json()
-    assert len(events) == 1
-    detail = client.get(f"/api/v1/events/{events[0]['event_key']}").json()
+    assert len(events["items"]) == 1
+    event_key = events["items"][0]["event_key"]
+    detail = client.get(f"/api/v1/events/{event_key}").json()
     assert detail["evidence_count"] == 2
     roles = {e["observation_id"]: e["role"] for e in detail["evidences"]}
     assert roles["api-r1"] == "primary"
@@ -85,7 +86,8 @@ def test_search_filter(client):
     client.post("/api/v1/ingest/rainfall", json=[{**base, "observation_id": "f1"}])
     resp = client.get("/api/v1/observations", params={"source_type": "rainfall"})
     assert resp.status_code == 200
-    assert any(o["observation_id"] == "f1" for o in resp.json())
+    body = resp.json()
+    assert any(o["observation_id"] == "f1" for o in body["items"])
 
 
 def test_openapi_available(client):

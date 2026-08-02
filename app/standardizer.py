@@ -146,7 +146,10 @@ def standardize(
             unit = STANDARD_UNITS[source]
 
     if corrects:
-        quality = QualityGrade.CORRECTED
+        if quality is QualityGrade.MISSING or quality is QualityGrade.REJECTED:
+            raise ValidationError(
+                "corrections must carry an actionable quality (verified/corrected/provisional/estimated)"
+            )
         notes.append(f"replaces observation {corrects}")
 
     extra = payload.get("extra") or {}

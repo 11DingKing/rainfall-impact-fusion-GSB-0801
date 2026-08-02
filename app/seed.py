@@ -82,6 +82,21 @@ SEED_ITEMS: list[tuple[SourceType, list[dict]]] = [
             }
         ],
     ),
+    (
+        SourceType.RAINFALL,
+        [
+            {
+                "observation_id": "rain-20260731-001",
+                "region_code": "330102",
+                "station_id": "ST-330102-01",
+                "occurred_at": datetime(2026, 8, 1, 3, 30, tzinfo=CST),
+                "received_at": datetime(2026, 8, 1, 3, 35, tzinfo=CST),
+                "quality": "provisional",
+                "value": 40.0,
+                "unit": "mm",
+            }
+        ],
+    ),
 ]
 
 
@@ -98,6 +113,7 @@ def seed() -> None:
                     "water-seed-001",
                     "report-seed-001",
                     "hazard-seed-001",
+                    "rain-20260731-001",
                 ])
             )
         ).scalars().all()

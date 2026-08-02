@@ -92,6 +92,7 @@ class ObservationOut(BaseModel):
     is_duplicate: bool
     is_correction: bool
     corrects_observation_id: str | None
+    succeeded_by_observation_id: str | None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -142,3 +143,55 @@ class IngestResponse(BaseModel):
     succeeded: int
     failed: int
     results: list[IngestResultItem]
+
+
+class CorrectionRequest(StrictUTCModel):
+    observation_id: str = Field(min_length=1, max_length=128)
+    source_type: SourceType
+    corrects_observation_id: str = Field(min_length=1, max_length=128)
+    expected_predecessor_id: str = Field(
+        min_length=1,
+        max_length=128,
+        description="Caller believes this observation is currently the valid chain head.",
+    )
+    region_code: str = Field(min_length=1, max_length=32)
+    station_id: str | None = Field(default=None, max_length=128)
+    occurred_at: datetime
+    received_at: datetime
+    quality: QualityGrade
+    value: float | None = None
+    unit: str | None = None
+    raw_value: Any | None = None
+    raw_unit: str | None = None
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class CorrectionResult(BaseModel):
+    observation_id: str
+    corrects_observation_id: str
+    previous_head_observation_id: str
+    quality: str
+    value: Any
+    unit: str
+    explanation: list[str] = Field(default_factory=list)
+
+
+class ConflictError(BaseModel):
+    error_code: str
+    message: str
+    current_head_observation_id: str
+    attempted_predecessor_id: str
+
+
+class ObservationPage(BaseModel):
+    items: list[ObservationOut]
+    next_cursor: str | None = None
+    has_more: bool
+    page_size: int
+
+
+class ImpactEventPage(BaseModel):
+    items: list[ImpactEventOut]
+    next_cursor: str | None = None
+    has_more: bool
+    page_size: int

@@ -78,7 +78,7 @@ def test_received_before_occurred_rejected():
         standardize(SourceType.RAINFALL, payload)
 
 
-def test_correction_forces_corrected_quality():
+def test_correction_preserves_declared_quality():
     payload = _base()
     payload.update(
         {
@@ -89,8 +89,22 @@ def test_correction_forces_corrected_quality():
         }
     )
     out = standardize(SourceType.RAINFALL, payload)
-    assert out["quality"] is QualityGrade.CORRECTED
+    assert out["quality"] is QualityGrade.PROVISIONAL
     assert out["is_correction"] is True
+
+
+def test_correction_rejects_missing_quality():
+    payload = _base()
+    payload.update(
+        {
+            "observation_id": "obs-corr-missing",
+            "corrects_observation_id": "obs-1",
+            "quality": "missing",
+            "value": None,
+        }
+    )
+    with pytest.raises(ValidationError):
+        standardize(SourceType.RAINFALL, payload)
 
 
 def test_hazard_status_validation():

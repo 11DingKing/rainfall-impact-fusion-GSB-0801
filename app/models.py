@@ -64,6 +64,9 @@ class Observation(Base):
     is_duplicate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_correction: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     corrects_observation_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    succeeded_by_observation_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
+    )
 
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, default=utcnow)
 

@@ -117,7 +117,7 @@ def test_correction_creates_new_record_and_keeps_original(db):
     base = _rain("corr-base", datetime(2026, 8, 1, 9, 0, tzinfo=CST), 10.0)
     service.ingest(SourceType.RAINFALL, [base])
 
-    corrected = _rain("corr-new", datetime(2026, 8, 1, 9, 0, tzinfo=CST), 12.0, "provisional")
+    corrected = _rain("corr-new", datetime(2026, 8, 1, 9, 0, tzinfo=CST), 12.0, "verified")
     corrected["corrects_observation_id"] = "corr-base"
     service.ingest(SourceType.RAINFALL, [corrected])
 
@@ -126,7 +126,7 @@ def test_correction_creates_new_record_and_keeps_original(db):
     assert original.value == 10.0
     assert new.value == 12.0
     assert new.is_correction is True
-    assert new.quality == "corrected"
+    assert new.quality == "verified"
 
     evt = db.query(ImpactEvent).filter_by(is_active=True).one()
     ids = {e.observation_id for e in evt.evidences}

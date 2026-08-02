@@ -23,9 +23,18 @@ def _sort_observations(observations: Iterable[Observation]) -> list[Observation]
         o for o in observations
         if not o.is_duplicate and QualityGrade(o.quality) is not QualityGrade.REJECTED
     ]
-
-    def effective_value(o: Observation) -> Any:
-        return o.value
+    superseded_ids = {
+        o.corrects_observation_id
+        for o in eligible
+        if o.is_correction and o.corrects_observation_id
+    }
+    chain_predecessors = {
+        o.observation_id
+        for o in eligible
+        if o.succeeded_by_observation_id
+    }
+    excluded_ids = superseded_ids | chain_predecessors
+    eligible = [o for o in eligible if o.observation_id not in excluded_ids]
 
     def sort_key(o: Observation):
         quality_rank = -QUALITY_PRIORITY[QualityGrade(o.quality)]
@@ -37,10 +46,6 @@ def _sort_observations(observations: Iterable[Observation]) -> list[Observation]
         )
 
     eligible.sort(key=sort_key)
-
-    correction_targets = {o.corrects_observation_id for o in eligible if o.is_correction}
-    if correction_targets:
-        eligible = [o for o in eligible if o.observation_id not in correction_targets]
     return eligible
 
 
