@@ -75,6 +75,22 @@ def submit_correction(db: Session, source: SourceType, payload: dict[str, Any]) 
         select(Observation).where(Observation.observation_id == candidate_id)
     ).scalars().first()
     if existing_candidate is not None:
+        if (
+            existing_candidate.is_correction
+            and existing_candidate.corrects_observation_id == expected_head_id
+        ):
+            return {
+                "observation_id": existing_candidate.observation_id,
+                "corrects_observation_id": existing_candidate.corrects_observation_id,
+                "previous_head_observation_id": existing_candidate.corrects_observation_id,
+                "quality": existing_candidate.quality,
+                "value": existing_candidate.value,
+                "unit": existing_candidate.unit,
+                "explanation": [
+                    f"correction {candidate_id} already present; re-delivery is idempotent",
+                    "chain head unchanged",
+                ],
+            }
         raise CorrectionDuplicate(candidate_id)
 
     original = db.execute(

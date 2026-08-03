@@ -311,3 +311,145 @@ def test_cursor_invalidated_when_filters_change(client):
         params={"page_size": 1, "region_code": "330100", "cursor": cursor},
     )
     assert changed.status_code == 400
+
+
+def test_round3_correction_zero_observation_and_idempotent_redelivery(client):
+    client.post(
+        "/api/v1/ingest/rainfall",
+        json=[
+            {
+                "observation_id": "rain-20260731-001",
+                "region_code": "330102",
+                "station_id": "ST-330102-01",
+                "occurred_at": "2026-08-01T03:30:00+08:00",
+                "received_at": "2026-08-01T03:35:00+08:00",
+                "quality": "provisional",
+                "value": 40.0,
+                "unit": "mm",
+            }
+        ],
+    )
+
+    first = client.post(
+        "/api/v1/corrections",
+        json=_correction_json(
+            "rain-20260731-003", "rain-20260731-001", 43.0
+        ),
+    )
+    assert first.status_code == 200
+
+    competing = client.post(
+        "/api/v1/corrections",
+        json=_correction_json(
+            "rain-20260731-004", "rain-20260731-001", 41.0
+        ),
+    )
+    assert competing.status_code == 409
+    assert competing.json()["detail"]["current_head_observation_id"] == "rain-20260731-003"
+
+    round3 = client.post(
+        "/api/v1/corrections",
+        json={
+            **_correction_json(
+                "rain-20260731-005", "rain-20260731-003", 43.5
+            ),
+            "corrects_observation_id": "rain-20260731-003",
+            "expected_predecessor_id": "rain-20260731-003",
+        },
+    )
+    assert round3.status_code == 200
+    assert round3.json()["quality"] == "verified"
+
+    zero = client.post(
+        "/api/v1/ingest/rainfall",
+        json=[
+            {
+                "observation_id": "rain-20260731-006",
+                "region_code": "330102",
+                "station_id": "ST-330102-01",
+                "occurred_at": "2026-08-01T03:30:00+08:00",
+                "received_at": "2026-08-01T09:45:00+08:00",
+                "quality": "verified",
+                "value": 0,
+                "unit": "mm",
+            }
+        ],
+    )
+    assert zero.status_code == 200
+
+    zero_row = client.get("/api/v1/observations/rain-20260731-006").json()
+    assert zero_row["value"] == 0
+    assert zero_row["value"] is not None
+    assert zero_row["quality"] == "verified"
+
+    event = client.get(
+        "/api/v1/events", params={"region_code": "330102", "page_size": 5}
+    ).json()
+    assert len(event["items"]) == 1
+    active = event["items"][0]
+    chain_ids = [c["observation_id"] for c in active["explanation_chain"]]
+    for oid in ("rain-20260731-001", "rain-20260731-003", "rain-20260731-005"):
+        assert oid in chain_ids
+    assert chain_ids.index("rain-20260731-001") < chain_ids.index("rain-20260731-003")
+    assert chain_ids.index("rain-20260731-003") < chain_ids.index("rain-20260731-005")
+
+    roles = {c["observation_id"]: c["role"] for c in active["explanation_chain"]}
+    assert roles["rain-20260731-005"] == "primary"
+    assert roles["rain-20260731-003"] == "lineage"
+    assert roles["rain-20260731-001"] == "lineage"
+
+    first_page = client.get(
+        "/api/v1/observations",
+        params={"page_size": 2, "region_code": "330102", "include_superseded": True},
+    ).json()
+    cursor = first_page["next_cursor"]
+    page_one_ids = [it["observation_id"] for it in first_page["items"]]
+
+    redeliver = client.post(
+        "/api/v1/corrections",
+        json={
+            **_correction_json(
+                "rain-20260731-005", "rain-20260731-003", 43.5
+            ),
+            "corrects_observation_id": "rain-20260731-003",
+            "expected_predecessor_id": "rain-20260731-003",
+        },
+    )
+    assert redeliver.status_code == 200
+    assert "idempotent" in " ".join(redeliver.json().get("explanation", []))
+
+    after_event = client.get(
+        "/api/v1/events", params={"region_code": "330102", "page_size": 5}
+    ).json()
+    after_chain_ids = [c["observation_id"] for c in after_event["items"][0]["explanation_chain"]]
+    assert after_chain_ids == chain_ids
+    assert after_event["items"][0]["version"] == active["version"]
+
+    second_page = client.get(
+        "/api/v1/observations",
+        params={
+            "page_size": 2,
+            "region_code": "330102",
+            "include_superseded": True,
+            "cursor": cursor,
+        },
+    ).json()
+    page_two_ids = [it["observation_id"] for it in second_page["items"]]
+    assert not (set(page_one_ids) & set(page_two_ids))
+
+    all_seen = set(page_one_ids) | set(page_two_ids)
+    while second_page["next_cursor"]:
+        second_page = client.get(
+            "/api/v1/observations",
+            params={
+                "page_size": 2,
+                "region_code": "330102",
+                "include_superseded": True,
+                "cursor": second_page["next_cursor"],
+            },
+        ).json()
+        ids = [it["observation_id"] for it in second_page["items"]]
+        assert not (all_seen & set(ids))
+        all_seen.update(ids)
+
+    assert {"rain-20260731-001", "rain-20260731-003", "rain-20260731-005", "rain-20260731-006"} <= all_seen

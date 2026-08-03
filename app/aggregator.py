@@ -133,17 +133,68 @@ def _summarize(cluster: list[Observation]) -> tuple[str, dict[str, Any]]:
     return dominant.value, summary
 
 
-def _explanation_chain(cluster: list[Observation], dominant: str) -> list[dict[str, Any]]:
-    chain: list[dict[str, Any]] = []
-    sorted_cluster = sorted(
-        cluster,
+def _explanation_chain(
+    cluster: list[Observation],
+    dominant: str,
+    all_observations: list[Observation],
+) -> list[dict[str, Any]]:
+    by_id = {o.observation_id: o for o in all_observations if not o.is_duplicate}
+
+    lineage_order: list[Observation] = []
+    lineage_seen: set[str] = set()
+    heads_in_cluster = {
+        o.observation_id
+        for o in cluster
+        if o.is_correction or any(
+            other.corrects_observation_id == o.observation_id for other in cluster
+        )
+    }
+    for head_id in sorted(heads_in_cluster):
+        chain: list[Observation] = []
+        cur = by_id.get(head_id)
+        guard = 0
+        while cur is not None and guard < 256:
+            if cur.observation_id in lineage_seen:
+                break
+            lineage_seen.add(cur.observation_id)
+            chain.append(cur)
+            parent_id = cur.corrects_observation_id if cur.is_correction else None
+            cur = by_id.get(parent_id) if parent_id else None
+            guard += 1
+        chain.reverse()
+        lineage_order.extend(chain)
+
+    regular = [o for o in cluster if o.observation_id not in lineage_seen]
+    regular.sort(
         key=lambda o: (
             -QUALITY_PRIORITY[QualityGrade(o.quality)],
             o.occurred_at,
             o.observation_id,
-        ),
+        )
     )
-    for o in sorted_cluster:
+
+    chain: list[dict[str, Any]] = []
+    cluster_ids = {c.observation_id for c in cluster}
+    for o in lineage_order:
+        in_cluster = o.observation_id in cluster_ids
+        if in_cluster:
+            role = "primary" if o.quality == dominant else "supporting"
+        else:
+            role = "lineage"
+        entry = {
+            "observation_id": o.observation_id,
+            "source_type": o.source_type,
+            "quality": o.quality,
+            "occurred_at": o.occurred_at.astimezone(timezone.utc).isoformat(),
+            "value": o.value,
+            "unit": o.unit,
+            "role": role,
+        }
+        if o.is_correction and o.corrects_observation_id:
+            entry["corrects"] = o.corrects_observation_id
+        chain.append(entry)
+
+    for o in regular:
         entry = {
             "observation_id": o.observation_id,
             "source_type": o.source_type,
@@ -154,11 +205,9 @@ def _explanation_chain(cluster: list[Observation], dominant: str) -> list[dict[s
         }
         if o.is_correction and o.corrects_observation_id:
             entry["corrects"] = o.corrects_observation_id
-        if QualityGrade(o.quality).value == dominant:
-            entry["role"] = "primary"
-        else:
-            entry["role"] = "supporting"
+        entry["role"] = "primary" if o.quality == dominant else "supporting"
         chain.append(entry)
+
     return chain
 
 
@@ -195,7 +244,7 @@ def recompute_events(db: Session, batch_id: str | None = None) -> list[ImpactEve
 
         dominant, summary = _summarize(cluster)
         ended_at = max(o.occurred_at for o in cluster)
-        chain = _explanation_chain(cluster, dominant)
+        chain = _explanation_chain(cluster, dominant, observations)
 
         event = ImpactEvent(
             event_key=event_key,
